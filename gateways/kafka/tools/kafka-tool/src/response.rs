@@ -23,7 +23,7 @@ use kafka_protocol::messages::{
     AlterConfigsResponse, ApiKey, ApiVersionsResponse, CreateTopicsResponse, DeleteGroupsResponse,
     DescribeConfigsResponse, DescribeLogDirsResponse, FetchResponse,
     GetTelemetrySubscriptionsResponse, InitProducerIdResponse, ListOffsetsResponse,
-    MetadataResponse, OffsetDeleteResponse, ProduceResponse,
+    MetadataResponse, OffsetDeleteResponse, ProduceResponse, ResponseHeader,
 };
 use kafka_protocol::protocol::Decodable;
 
@@ -52,11 +52,11 @@ impl ResponseSummary {
     /// Metadata 3, `CreateTopics` 41).
     #[must_use]
     pub fn verify_failure_reason(&self, api_key: i16) -> Option<String> {
-        if !self.correlation_match {
-            return Some("correlation_id mismatch".into());
-        }
         if let Some(note) = &self.decode_note {
             return Some(format!("schema decode failure: {note}"));
+        }
+        if !self.correlation_match {
+            return Some("correlation_id mismatch".into());
         }
         if !is_acceptable_verify_error(api_key, self.primary_error_code) {
             return Some(format!(
@@ -124,45 +124,28 @@ pub fn analyze_response(
     payload: &[u8],
 ) -> ResponseSummary {
     let frame_bytes = payload.len();
-    let Some(correlation_bytes) = payload.first_chunk::<4>() else {
-        return ResponseSummary {
-            frame_bytes,
-            correlation_id: 0,
-            response_header_version: 0,
-            correlation_match: false,
-            primary_error_code: -1,
-            details: vec!["payload shorter than correlation_id".into()],
-            decode_note: Some("truncated response".into()),
-        };
-    };
-
-    let correlation_id = i32::from_be_bytes(*correlation_bytes);
     // Header version comes from kafka-protocol's own per-response `HeaderVersion` impl, not the
     // gateway's table under test - otherwise a bug in the gateway's threshold would identically
     // mis-summarize its own responses and this tool would never catch it.
     let resp_hdr_ver =
         ApiKey::try_from(api_key).map_or(0, |key| key.response_header_version(api_version));
-    let body_start = if resp_hdr_ver >= 1 {
-        5 // correlation_id + empty tagged fields (0x00)
-    } else {
-        4
+    // Flexible headers can carry unknown tags before the response body.
+    let mut body = payload;
+    let correlation_id = match ResponseHeader::decode(&mut body, resp_hdr_ver) {
+        Ok(header) => header.correlation_id,
+        Err(error) => {
+            return ResponseSummary {
+                frame_bytes,
+                correlation_id: 0,
+                response_header_version: resp_hdr_ver,
+                correlation_match: false,
+                primary_error_code: -1,
+                details: Vec::new(),
+                decode_note: Some(format!("invalid response header: {error}")),
+            };
+        }
     };
 
-    if payload.len() < body_start {
-        return ResponseSummary {
-            frame_bytes,
-            correlation_id,
-            response_header_version: resp_hdr_ver,
-            correlation_match: correlation_id == request_correlation_id,
-            primary_error_code: -1,
-            details: vec![format!(
-                "truncated after correlation (need {body_start} bytes)"
-            )],
-            decode_note: None,
-        };
-    }
-
-    let body = &payload[body_start..];
     let mut details = Vec::new();
     let mut codes = Vec::new();
     let mut decode_note = None;
