@@ -1,0 +1,81 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+name: Kafka Linux checks for 4526
+on:
+  push:
+    branches: [ci/iggy-4526-linux]
+
+permissions:
+  contents: read
+
+jobs:
+  kafka:
+    if: github.repository == 'tokencraftdata/iggy'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    env:
+      JAVA_E2E_REQUIRED: '1'
+      KAFKA_E2E_REQUIRED: '1'
+      KAFKA_FIXTURES_REQUIRED: '1'
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/utils/setup-rust
+        with:
+          install-nextest: 'true'
+          free-disk-space: 'false'
+          read-cache: 'false'
+      - uses: ./.github/actions/utils/setup-java
+        with:
+          gradle-cache-disabled: 'true'
+      - name: Install cargo-sort
+        shell: bash
+        env:
+          CARGO_SORT_VERSION: "2.1.4"
+          CARGO_SORT_SHA256: c35c3df1f2e512890ee2ffd6151aa265fbfe06accbea0d9226e0bb14d821845b
+        run: |
+          cargo_sort_archive="${RUNNER_TEMP}/cargo-sort.tar.gz"
+          curl -fsSL --retry 5 --retry-all-errors -o "$cargo_sort_archive" \
+            "https://github.com/DevinR528/cargo-sort/releases/download/v${CARGO_SORT_VERSION}/cargo-sort-x86_64-unknown-linux-gnu.tar.gz"
+          echo "${CARGO_SORT_SHA256}  ${cargo_sort_archive}" | sha256sum -c -
+          tar -xzf "$cargo_sort_archive" -C "${CARGO_HOME:-$HOME/.cargo}/bin" cargo-sort
+          cargo sort --version
+      - name: Check formatting and manifest order
+        run: |
+          cargo fmt --all -- --check
+          cargo sort --no-format --workspace --check
+      - name: Lint the Kafka packages
+        run: cargo clippy --locked -p iggy-gateway-kafka -p iggy_kafka_wire -p kafka-message-gen --all-features --all-targets -- -D warnings
+      - name: Build the real server, gateway and wire fixtures
+        run: |
+          cargo build --locked --bin iggy-server --bin iggy-gateway-kafka --bin kafka-message-gen
+          KAFKA_MESSAGE_GEN="$PWD/target/debug/kafka-message-gen" ./gateways/kafka/scripts/ci-wire-fixtures.sh generate
+      - name: Pull the same client images as the Kafka suites
+        run: |
+          images=$(grep -ohP '^const (KCAT|KAFKA)\w*_IMAGE: &str = "\K[^"]+' gateways/kafka/tests/{kafka_client_e2e_tests,cluster_failover_tests,geo_topics_tests}.rs | sort -u)
+          test -n "$images"
+          for image in $images; do
+            timeout 300 docker pull -q "$image"
+          done
+      - name: Run Kafka unit, wire, Java, Docker and integration tests
+        run: |
+          cargo nextest run --locked -p iggy-gateway-kafka -p iggy_kafka_wire -p kafka-message-gen \
+            --all-features --all-targets --profile ci --no-fail-fast --no-tests=fail
+      - name: Check documentation tests
+        run: cargo test --locked --doc -p iggy-gateway-kafka -p iggy_kafka_wire -p kafka-message-gen
