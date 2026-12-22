@@ -1153,6 +1153,21 @@ mod tests {
     }
 
     #[test]
+    fn given_telemetry_when_the_header_has_unknown_tags_should_decode_the_body() {
+        let mut payload = BytesMut::new();
+        payload.put_i32(7);
+        payload.extend_from_slice(&[1, 7, 2, 0xaa, 0xbb]); // one tag with a two-byte value
+        GetTelemetrySubscriptionsResponse::default()
+            .with_error_code(42)
+            .encode(&mut payload, 0)
+            .expect("encode response");
+        let summary = response::analyze_response(71, 0, 7, &payload);
+        assert!(summary.correlation_match);
+        assert_eq!(summary.decode_note, None);
+        assert_eq!(summary.primary_error_code, 42);
+    }
+
+    #[test]
     fn given_a_telemetry_reply_should_verify_the_id_interval_and_complete_body() {
         let missing_id =
             GetTelemetrySubscriptionsResponse::default().with_push_interval_ms(300_000);
@@ -1165,6 +1180,10 @@ mod tests {
         let verify =
             |bytes: &[u8]| response::analyze_response(71, 0, 7, bytes).verify_failure_reason(71);
         assert_eq!(verify(&payload), None);
+        let mut missing_tag = payload.clone();
+        missing_tag[4] = 1; // claims a header tag, but the body starts immediately
+        assert!(verify(&missing_tag).is_some());
+        assert!(verify(&payload[..4]).is_some(), "missing header tag count");
         assert!(verify(&telemetry_payload(&missing_id)).is_some());
         assert!(verify(&telemetry_payload(&valid.with_push_interval_ms(0))).is_some());
         assert!(
