@@ -36,11 +36,11 @@ use iggy_kafka_wire::api::{
     API_KEY_ALTER_CONFIGS, API_KEY_API_VERSIONS, API_KEY_CREATE_PARTITIONS, API_KEY_CREATE_TOPICS,
     API_KEY_DELETE_GROUPS, API_KEY_DELETE_TOPICS, API_KEY_DESCRIBE_ACLS, API_KEY_DESCRIBE_CLUSTER,
     API_KEY_DESCRIBE_CONFIGS, API_KEY_DESCRIBE_GROUPS, API_KEY_DESCRIBE_LOG_DIRS, API_KEY_FETCH,
-    API_KEY_FIND_COORDINATOR, API_KEY_HEARTBEAT, API_KEY_INCREMENTAL_ALTER_CONFIGS,
-    API_KEY_INIT_PRODUCER_ID, API_KEY_JOIN_GROUP, API_KEY_LEAVE_GROUP, API_KEY_LIST_GROUPS,
-    API_KEY_LIST_OFFSETS, API_KEY_METADATA, API_KEY_OFFSET_COMMIT, API_KEY_OFFSET_DELETE,
-    API_KEY_OFFSET_FETCH, API_KEY_PRODUCE, API_KEY_SASL_AUTHENTICATE, API_KEY_SASL_HANDSHAKE,
-    API_KEY_SYNC_GROUP,
+    API_KEY_FIND_COORDINATOR, API_KEY_GET_TELEMETRY_SUBSCRIPTIONS, API_KEY_HEARTBEAT,
+    API_KEY_INCREMENTAL_ALTER_CONFIGS, API_KEY_INIT_PRODUCER_ID, API_KEY_JOIN_GROUP,
+    API_KEY_LEAVE_GROUP, API_KEY_LIST_GROUPS, API_KEY_LIST_OFFSETS, API_KEY_METADATA,
+    API_KEY_OFFSET_COMMIT, API_KEY_OFFSET_DELETE, API_KEY_OFFSET_FETCH, API_KEY_PRODUCE,
+    API_KEY_SASL_AUTHENTICATE, API_KEY_SASL_HANDSHAKE, API_KEY_SYNC_GROUP,
 };
 use iggy_kafka_wire::api_versions::{CODEC_MAX_VERSION, decode_request};
 use iggy_kafka_wire::bounds_guard::{
@@ -49,12 +49,12 @@ use iggy_kafka_wire::bounds_guard::{
     validate_delete_topics_shape, validate_describe_acls_shape, validate_describe_cluster_shape,
     validate_describe_configs_shape, validate_describe_groups_shape,
     validate_describe_log_dirs_shape, validate_fetch_shape, validate_find_coordinator_shape,
-    validate_heartbeat_shape, validate_incremental_alter_configs_shape,
-    validate_init_producer_id_shape, validate_join_group_shape, validate_leave_group_shape,
-    validate_list_groups_shape, validate_list_offsets_shape, validate_metadata_shape,
-    validate_offset_commit_shape, validate_offset_delete_shape, validate_offset_fetch_shape,
-    validate_produce_shape, validate_sasl_authenticate_shape, validate_sasl_handshake_shape,
-    validate_sync_group_shape,
+    validate_get_telemetry_subscriptions_shape, validate_heartbeat_shape,
+    validate_incremental_alter_configs_shape, validate_init_producer_id_shape,
+    validate_join_group_shape, validate_leave_group_shape, validate_list_groups_shape,
+    validate_list_offsets_shape, validate_metadata_shape, validate_offset_commit_shape,
+    validate_offset_delete_shape, validate_offset_fetch_shape, validate_produce_shape,
+    validate_sasl_authenticate_shape, validate_sasl_handshake_shape, validate_sync_group_shape,
 };
 use iggy_kafka_wire::codec::decode_exhaustive;
 use iggy_kafka_wire::describe_log_dirs;
@@ -91,9 +91,9 @@ use kafka_protocol::messages::{
     AlterConfigsRequest, ApiVersionsRequest, BrokerId, CreatePartitionsRequest,
     CreateTopicsRequest, DeleteGroupsRequest, DeleteTopicsRequest, DescribeAclsRequest,
     DescribeClusterRequest, DescribeConfigsRequest, DescribeGroupsRequest, DescribeLogDirsRequest,
-    FetchRequest, FindCoordinatorRequest, GroupId, HeartbeatRequest,
-    IncrementalAlterConfigsRequest, InitProducerIdRequest, JoinGroupRequest, LeaveGroupRequest,
-    ListGroupsRequest, ListOffsetsRequest, MetadataRequest, OffsetCommitRequest,
+    FetchRequest, FindCoordinatorRequest, GetTelemetrySubscriptionsRequest, GroupId,
+    HeartbeatRequest, IncrementalAlterConfigsRequest, InitProducerIdRequest, JoinGroupRequest,
+    LeaveGroupRequest, ListGroupsRequest, ListOffsetsRequest, MetadataRequest, OffsetCommitRequest,
     OffsetDeleteRequest, OffsetFetchRequest, ProduceRequest, SaslAuthenticateRequest,
     SaslHandshakeRequest, SyncGroupRequest, TopicName, TransactionalId,
 };
@@ -735,4 +735,16 @@ fn describe_log_dirs_all_topics() {
             .unwrap_or_else(|error| panic!("v{version}: {error}"));
         assert!(decoded.topics.is_none(), "v{version}");
     }
+}
+
+#[test]
+fn get_telemetry_subscriptions() {
+    sweep(
+        API_KEY_GET_TELEMETRY_SUBSCRIPTIONS,
+        |_| {
+            GetTelemetrySubscriptionsRequest::default()
+                .with_unknown_tagged_field(7, Bytes::from_static(b"extra"))
+        },
+        validate_get_telemetry_subscriptions_shape,
+    );
 }

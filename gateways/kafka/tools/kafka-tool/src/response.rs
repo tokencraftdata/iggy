@@ -21,8 +21,9 @@ use anyhow::Context;
 use bytes::Bytes;
 use kafka_protocol::messages::{
     AlterConfigsResponse, ApiKey, ApiVersionsResponse, CreateTopicsResponse, DeleteGroupsResponse,
-    DescribeConfigsResponse, DescribeLogDirsResponse, FetchResponse, InitProducerIdResponse,
-    ListOffsetsResponse, MetadataResponse, OffsetDeleteResponse, ProduceResponse,
+    DescribeConfigsResponse, DescribeLogDirsResponse, FetchResponse,
+    GetTelemetrySubscriptionsResponse, InitProducerIdResponse, ListOffsetsResponse,
+    MetadataResponse, OffsetDeleteResponse, ProduceResponse,
 };
 use kafka_protocol::protocol::Decodable;
 
@@ -166,7 +167,10 @@ pub fn analyze_response(
     let mut codes = Vec::new();
     let mut decode_note = None;
 
-    if let Ok(code_bytes) = <[u8; 2]>::try_from(body) {
+    // GetTelemetrySubscriptions always has a structured reply, including on errors.
+    if api_key != 71
+        && let Ok(code_bytes) = <[u8; 2]>::try_from(body)
+    {
         let ec = i16::from_be_bytes(code_bytes);
         codes.push(ec);
         details.push(format!(
@@ -243,6 +247,7 @@ fn decode_body(
         35 => decode_describe_log_dirs(&mut buf, api_version, details, codes)?,
         47 => decode_offset_delete(&mut buf, api_version, details, codes)?,
         22 => decode_init_producer_id(&mut buf, api_version, details, codes)?,
+        71 => decode_get_telemetry_subscriptions(&mut buf, api_version, details, codes)?,
         other => {
             details.push(format!("no schema decoder for api_key={other}"));
             if let Some(code_bytes) = body.first_chunk::<2>() {
@@ -255,6 +260,34 @@ fn decode_body(
             }
         }
     }
+    Ok(())
+}
+
+fn decode_get_telemetry_subscriptions(
+    buf: &mut Bytes,
+    api_version: i16,
+    details: &mut Vec<String>,
+    codes: &mut Vec<i16>,
+) -> anyhow::Result<()> {
+    let resp = GetTelemetrySubscriptionsResponse::decode(buf, api_version)?;
+    anyhow::ensure!(
+        buf.is_empty(),
+        "trailing bytes after GetTelemetrySubscriptions"
+    );
+    codes.push(resp.error_code);
+    if resp.error_code == 0 {
+        anyhow::ensure!(
+            !resp.client_instance_id.is_nil(),
+            "missing client instance id"
+        );
+        anyhow::ensure!(resp.push_interval_ms > 0, "invalid push interval");
+    }
+    details.push(format!(
+        "client_instance_id={} push_interval_ms={} requested_metrics={}",
+        resp.client_instance_id,
+        resp.push_interval_ms,
+        resp.requested_metrics.len()
+    ));
     Ok(())
 }
 

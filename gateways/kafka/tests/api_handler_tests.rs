@@ -43,19 +43,23 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use iggy_kafka_wire::describe_log_dirs;
-use kafka_protocol::messages::{DescribeLogDirsRequest, DescribeLogDirsResponse, MetadataResponse};
-use kafka_protocol::protocol::Decodable;
+use kafka_protocol::messages::{
+    DescribeLogDirsRequest, DescribeLogDirsResponse, GetTelemetrySubscriptionsRequest,
+    GetTelemetrySubscriptionsResponse, MetadataResponse,
+};
+use kafka_protocol::protocol::{Decodable, StrBytes};
 
 use iggy_gateway_kafka::auth::AuthenticatedPrincipal;
 use iggy_gateway_kafka::cluster_id::ClusterId;
 use iggy_gateway_kafka::protocol::api::{
     API_KEY_API_VERSIONS, API_KEY_CREATE_PARTITIONS, API_KEY_CREATE_TOPICS, API_KEY_DELETE_TOPICS,
-    API_KEY_DESCRIBE_LOG_DIRS, API_KEY_FETCH, API_KEY_LIST_OFFSETS, API_KEY_METADATA,
-    API_KEY_PRODUCE, BrokerAdvertise, Brokers, ConnectionState, ERROR_CLUSTER_AUTHORIZATION_FAILED,
-    ERROR_INVALID_REQUEST, ERROR_NONE, ERROR_NOT_CONTROLLER, ERROR_NOT_LEADER_OR_FOLLOWER,
-    ERROR_REBOOTSTRAP_REQUIRED, ERROR_UNKNOWN_TOPIC_OR_PARTITION, ERROR_UNSUPPORTED_VERSION,
-    GatewayState, handle_connection_request, handle_request, handle_request_bounded,
-    is_supported_version, supported_api_ranges,
+    API_KEY_DESCRIBE_LOG_DIRS, API_KEY_FETCH, API_KEY_GET_TELEMETRY_SUBSCRIPTIONS,
+    API_KEY_LIST_OFFSETS, API_KEY_METADATA, API_KEY_PRODUCE, BrokerAdvertise, Brokers,
+    ConnectionState, ERROR_CLUSTER_AUTHORIZATION_FAILED, ERROR_INVALID_REQUEST, ERROR_NONE,
+    ERROR_NOT_CONTROLLER, ERROR_NOT_LEADER_OR_FOLLOWER, ERROR_REBOOTSTRAP_REQUIRED,
+    ERROR_UNKNOWN_TOPIC_OR_PARTITION, ERROR_UNSUPPORTED_VERSION, GatewayState,
+    handle_connection_request, handle_request, handle_request_bounded, is_supported_version,
+    supported_api_ranges,
 };
 
 use codec::Decoder;
@@ -1445,4 +1449,68 @@ async fn describe_log_dirs_without_read_servers_answers_cluster_authorization_fa
     let response = decode_log_dirs(body, 3);
     assert_eq!(response.error_code, ERROR_NONE);
     assert_eq!(response.results.len(), 1);
+}
+
+async fn telemetry_response(body: Bytes) -> GetTelemetrySubscriptionsResponse {
+    let mut response = handle_request(
+        API_KEY_GET_TELEMETRY_SUBSCRIPTIONS,
+        0,
+        body,
+        &default_broker(),
+    )
+    .await
+    .expect_response("GetTelemetrySubscriptions answers");
+    let decoded = GetTelemetrySubscriptionsResponse::decode(&mut response, 0)
+        .expect("a GetTelemetrySubscriptions v0 response");
+    assert!(response.is_empty());
+    decoded
+}
+
+#[tokio::test]
+async fn given_new_clients_when_requesting_telemetry_should_assign_distinct_ids_and_no_metrics() {
+    let request = GetTelemetrySubscriptionsRequest::default();
+    let first = telemetry_response(wire::encode(&request, 0)).await;
+    let second = telemetry_response(wire::encode(&request, 0)).await;
+    for response in [&first, &second] {
+        assert_eq!(response.error_code, ERROR_NONE);
+        assert_eq!(response.throttle_time_ms, 0);
+        assert!(!response.client_instance_id.is_nil());
+        assert_eq!(response.subscription_id, 0);
+        assert!(!response.delta_temporality);
+        assert_eq!(response.requested_metrics, [] as [StrBytes; 0]);
+        assert_eq!(response.accepted_compression_types, [] as [i8; 0]);
+        assert_eq!(response.telemetry_max_bytes, 0);
+        assert_eq!(response.push_interval_ms, 300_000);
+    }
+    assert_ne!(first.client_instance_id, second.client_instance_id);
+
+    let renewal = request.with_client_instance_id(first.client_instance_id);
+    assert_eq!(telemetry_response(wire::encode(&renewal, 0)).await, first);
+}
+
+#[tokio::test]
+async fn given_malformed_telemetry_requests_should_reject_without_assigning_an_id() {
+    let expected =
+        GetTelemetrySubscriptionsResponse::default().with_error_code(ERROR_INVALID_REQUEST);
+    for len in 0..=16 {
+        let body = Bytes::copy_from_slice(&[0; 16][..len]);
+        assert_eq!(telemetry_response(body).await, expected, "length {len}");
+    }
+
+    // Even a fully supplied, nonzero UUID must not leak into a failed renewal.
+    let cases: &[(&str, &[u8])] = &[
+        ("incomplete tag count", &[0x80]),
+        ("missing tag id", &[1]),
+        ("incomplete tag id", &[1, 0x80]),
+        ("missing tag length", &[1, 7]),
+        ("incomplete tag length", &[1, 7, 0x80]),
+        ("truncated tag value", &[1, 7, 3, 0xaa, 0xbb]),
+        ("missing second tag", &[2, 7, 0]),
+        ("trailing byte", &[0, 0]),
+    ];
+    for &(case, tags) in cases {
+        let mut body = vec![0x42; 16];
+        body.extend_from_slice(tags);
+        assert_eq!(telemetry_response(body.into()).await, expected, "{case}");
+    }
 }

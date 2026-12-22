@@ -30,10 +30,11 @@ use kafka_protocol::messages::{
     AlterConfigsResponse, CreatePartitionsResponse, CreateTopicsResponse, DeleteGroupsResponse,
     DeleteTopicsResponse, DescribeAclsResponse, DescribeClusterResponse, DescribeConfigsResponse,
     DescribeGroupsResponse, DescribeLogDirsResponse, FetchResponse, FindCoordinatorResponse,
-    HeartbeatResponse, IncrementalAlterConfigsResponse, InitProducerIdResponse, JoinGroupResponse,
-    LeaveGroupResponse, ListGroupsResponse, ListOffsetsResponse, MetadataResponse,
-    OffsetCommitResponse, OffsetDeleteResponse, OffsetFetchResponse, ProduceResponse,
-    SaslAuthenticateResponse, SaslHandshakeResponse, SyncGroupResponse,
+    GetTelemetrySubscriptionsResponse, HeartbeatResponse, IncrementalAlterConfigsResponse,
+    InitProducerIdResponse, JoinGroupResponse, LeaveGroupResponse, ListGroupsResponse,
+    ListOffsetsResponse, MetadataResponse, OffsetCommitResponse, OffsetDeleteResponse,
+    OffsetFetchResponse, ProduceResponse, SaslAuthenticateResponse, SaslHandshakeResponse,
+    SyncGroupResponse,
 };
 use kafka_protocol::protocol::Decodable;
 
@@ -41,11 +42,11 @@ use crate::protocol::api::{
     API_KEY_ALTER_CONFIGS, API_KEY_API_VERSIONS, API_KEY_CREATE_PARTITIONS, API_KEY_CREATE_TOPICS,
     API_KEY_DELETE_GROUPS, API_KEY_DELETE_TOPICS, API_KEY_DESCRIBE_ACLS, API_KEY_DESCRIBE_CLUSTER,
     API_KEY_DESCRIBE_CONFIGS, API_KEY_DESCRIBE_GROUPS, API_KEY_DESCRIBE_LOG_DIRS, API_KEY_FETCH,
-    API_KEY_FIND_COORDINATOR, API_KEY_HEARTBEAT, API_KEY_INCREMENTAL_ALTER_CONFIGS,
-    API_KEY_INIT_PRODUCER_ID, API_KEY_JOIN_GROUP, API_KEY_LEAVE_GROUP, API_KEY_LIST_GROUPS,
-    API_KEY_LIST_OFFSETS, API_KEY_METADATA, API_KEY_OFFSET_COMMIT, API_KEY_OFFSET_DELETE,
-    API_KEY_OFFSET_FETCH, API_KEY_PRODUCE, API_KEY_SASL_AUTHENTICATE, API_KEY_SASL_HANDSHAKE,
-    API_KEY_SYNC_GROUP, ERROR_NONE,
+    API_KEY_FIND_COORDINATOR, API_KEY_GET_TELEMETRY_SUBSCRIPTIONS, API_KEY_HEARTBEAT,
+    API_KEY_INCREMENTAL_ALTER_CONFIGS, API_KEY_INIT_PRODUCER_ID, API_KEY_JOIN_GROUP,
+    API_KEY_LEAVE_GROUP, API_KEY_LIST_GROUPS, API_KEY_LIST_OFFSETS, API_KEY_METADATA,
+    API_KEY_OFFSET_COMMIT, API_KEY_OFFSET_DELETE, API_KEY_OFFSET_FETCH, API_KEY_PRODUCE,
+    API_KEY_SASL_AUTHENTICATE, API_KEY_SASL_HANDSHAKE, API_KEY_SYNC_GROUP, ERROR_NONE,
 };
 
 /// Calls `found` with each error code other than NONE in `body`, the response to a request of
@@ -101,6 +102,9 @@ pub(super) fn error_codes(
         }
         API_KEY_OFFSET_DELETE => scan::<OffsetDeleteResponse>(version, body, each),
         API_KEY_DESCRIBE_CLUSTER => scan::<DescribeClusterResponse>(version, body, each),
+        API_KEY_GET_TELEMETRY_SUBSCRIPTIONS => {
+            scan::<GetTelemetrySubscriptionsResponse>(version, body, each);
+        }
         // `kafka_protocol` decodes to v4. v5 adds a flag per log directory.
         API_KEY_DESCRIBE_LOG_DIRS if version > describe_log_dirs::CODEC_MAX_VERSION => {
             match describe_log_dirs::v5_error_codes(body) {
@@ -152,6 +156,7 @@ top_level_code!(
     DescribeAclsResponse,
     SaslAuthenticateResponse,
     DescribeClusterResponse,
+    GetTelemetrySubscriptionsResponse,
 );
 
 impl ErrorCodes for ProduceResponse {
@@ -641,7 +646,7 @@ mod tests {
         ]
     }
 
-    /// Responses of the SASL, topic, config and cluster APIs.
+    /// Responses of the SASL, topic and config APIs.
     fn other_cases() -> Vec<Case> {
         vec![
             (
@@ -730,10 +735,24 @@ mod tests {
                 ),
                 vec![11],
             ),
+        ]
+    }
+
+    fn cluster_and_telemetry_cases() -> Vec<Case> {
+        vec![
             (
                 API_KEY_DESCRIBE_CLUSTER,
                 1,
                 encoded(&DescribeClusterResponse::default().with_error_code(11), 1),
+                vec![11],
+            ),
+            (
+                API_KEY_GET_TELEMETRY_SUBSCRIPTIONS,
+                0,
+                encoded(
+                    &GetTelemetrySubscriptionsResponse::default().with_error_code(11),
+                    0,
+                ),
                 vec![11],
             ),
         ]
@@ -776,10 +795,11 @@ mod tests {
             offset_fetch_cases(),
             group_cases(),
             other_cases(),
+            cluster_and_telemetry_cases(),
             log_dir_cases(),
         ]
         .concat();
-        assert_eq!(cases.len(), 30);
+        assert_eq!(cases.len(), 31);
         for (api_key, version, body, expected) in cases {
             assert_eq!(
                 codes(api_key, version, &body),

@@ -15,8 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Pins the exact bytes of the `ApiVersions` v1 and v3 and the `Metadata` v0 responses, so a
-//! wrong varint, tagged-fields byte or field order fails here.
+//! Pins the exact bytes of `ApiVersions`, `GetTelemetrySubscriptions` and `Metadata` responses,
+//! so a wrong varint, tagged-fields byte or field order fails here.
 #![expect(
     clippy::expect_used,
     clippy::unwrap_used,
@@ -33,7 +33,8 @@ mod wire;
 use bytes::Bytes;
 
 use iggy_gateway_kafka::protocol::api::{
-    API_KEY_API_VERSIONS, API_KEY_METADATA, BrokerAdvertise, handle_request,
+    API_KEY_API_VERSIONS, API_KEY_GET_TELEMETRY_SUBSCRIPTIONS, API_KEY_METADATA, BrokerAdvertise,
+    handle_request,
 };
 
 use codec::Encoder;
@@ -51,11 +52,11 @@ async fn golden_apiversions_v3_flexible_response_fixture() {
         .await
         .expect_response("test request has acks != 0 and expects a response");
 
-    // error_code=0, api_count=25 (compact array: N+1=26)
+    // error_code=0, api_count=26 (compact array: N+1=27)
     // each entry followed by an empty tagged-fields byte; throttle_ms=0; top-level tagged fields
-    let expected: [u8; 183] = [
+    let expected: [u8; 190] = [
         0x00, 0x00, // error_code
-        0x1a, // compact array count (25+1)
+        0x1b, // compact array count (26+1)
         0x00, 0x00, 0x00, 0x00, 0x00, 0x09, 0x00, // key 0:  Produce         0-9 (advertised)
         0x00, 0x01, 0x00, 0x04, 0x00, 0x0C, 0x00, // key 1:  Fetch           4-12
         0x00, 0x02, 0x00, 0x01, 0x00, 0x07, 0x00, // key 2:  ListOffsets     1-7
@@ -81,6 +82,7 @@ async fn golden_apiversions_v3_flexible_response_fixture() {
         0x00, 0x2C, 0x00, 0x00, 0x00, 0x01, 0x00, // key 44: IncrementalAlterConfigs 0-1
         0x00, 0x2F, 0x00, 0x00, 0x00, 0x00, 0x00, // key 47: OffsetDelete    0-0
         0x00, 0x3C, 0x00, 0x00, 0x00, 0x02, 0x00, // key 60: DescribeCluster 0-2
+        0x00, 0x47, 0x00, 0x00, 0x00, 0x00, 0x00, // key 71: GetTelemetrySubscriptions 0-0
         0x00, 0x00, 0x00, 0x00, // throttle_ms
         0x00, // top-level tagged fields
     ];
@@ -94,10 +96,10 @@ async fn golden_apiversions_v1_response_fixture() {
         .await
         .expect_response("test request has acks != 0 and expects a response");
 
-    // error_code=0, api_count=25; Produce advertises min=0 per KAFKA-18659; throttle_ms=0
-    let expected: [u8; 160] = [
+    // error_code=0, api_count=26; Produce advertises min=0 per KAFKA-18659; throttle_ms=0
+    let expected: [u8; 166] = [
         0x00, 0x00, // error_code
-        0x00, 0x00, 0x00, 0x19, // api count = 25
+        0x00, 0x00, 0x00, 0x1A, // api count = 26
         0x00, 0x00, 0x00, 0x00, 0x00, 0x09, // key 0:  Produce         0-9 (advertised)
         0x00, 0x01, 0x00, 0x04, 0x00, 0x0C, // key 1:  Fetch           4-12
         0x00, 0x02, 0x00, 0x01, 0x00, 0x07, // key 2:  ListOffsets     1-7
@@ -123,7 +125,40 @@ async fn golden_apiversions_v1_response_fixture() {
         0x00, 0x2C, 0x00, 0x00, 0x00, 0x01, // key 44: IncrementalAlterConfigs 0-1
         0x00, 0x2F, 0x00, 0x00, 0x00, 0x00, // key 47: OffsetDelete    0-0
         0x00, 0x3C, 0x00, 0x00, 0x00, 0x02, // key 60: DescribeCluster 0-2
+        0x00, 0x47, 0x00, 0x00, 0x00, 0x00, // key 71: GetTelemetrySubscriptions 0-0
         0x00, 0x00, 0x00, 0x00, // throttle_ms
+    ];
+    assert_eq!(actual.as_ref(), &expected);
+}
+
+#[tokio::test]
+async fn golden_get_telemetry_subscriptions_v0_renewal() {
+    // Supply a known UUID and two unknown tags. Neither tag belongs in the reply.
+    let request = Bytes::from_static(&[
+        0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0x4d, 0xef, 0x80, 0x92, 0xa4, 0xb6, 0xc8, 0xda, 0xec,
+        0xfe, 2, 7, 0, // two tags, first tag 7 is empty
+        0x80, 0x01, 2, 0xab, 0xcd, // tag 128 with two bytes
+    ]);
+    let actual = handle_request(
+        API_KEY_GET_TELEMETRY_SUBSCRIPTIONS,
+        0,
+        request,
+        &BrokerAdvertise::default(),
+    )
+    .await
+    .expect_response("telemetry renewal");
+
+    let expected: [u8; 38] = [
+        0, 0, 0, 0, 0, 0, // no throttle, no error
+        0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0x4d, 0xef, 0x80, 0x92, 0xa4, 0xb6, 0xc8, 0xda, 0xec,
+        0xfe, // unchanged client instance id
+        0, 0, 0, 0, // subscription id
+        1, // empty compact array of compression types
+        0, 0x04, 0x93, 0xe0, // 300,000 ms
+        0, 0, 0, 0, // telemetry_max_bytes
+        0, // delta_temporality
+        1, // empty compact array of requested metrics
+        0, // no tagged fields
     ];
     assert_eq!(actual.as_ref(), &expected);
 }

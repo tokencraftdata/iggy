@@ -49,12 +49,13 @@ use tokio::net::TcpStream;
 use iggy_gateway_kafka::protocol::api::{
     API_KEY_ALTER_CONFIGS, API_KEY_API_VERSIONS, API_KEY_CREATE_PARTITIONS, API_KEY_CREATE_TOPICS,
     API_KEY_DELETE_GROUPS, API_KEY_DELETE_TOPICS, API_KEY_DESCRIBE_CONFIGS,
-    API_KEY_DESCRIBE_GROUPS, API_KEY_FETCH, API_KEY_FIND_COORDINATOR, API_KEY_HEARTBEAT,
-    API_KEY_INCREMENTAL_ALTER_CONFIGS, API_KEY_INIT_PRODUCER_ID, API_KEY_JOIN_GROUP,
-    API_KEY_LEAVE_GROUP, API_KEY_LIST_GROUPS, API_KEY_LIST_OFFSETS, API_KEY_METADATA,
-    API_KEY_OFFSET_COMMIT, API_KEY_OFFSET_DELETE, API_KEY_OFFSET_FETCH, API_KEY_PRODUCE,
-    API_KEY_SYNC_GROUP, ERROR_INVALID_REQUEST, ERROR_NONE, ERROR_UNSUPPORTED_VERSION,
-    advertised_min_version, handle_request, is_supported_version, supported_api_ranges,
+    API_KEY_DESCRIBE_GROUPS, API_KEY_FETCH, API_KEY_FIND_COORDINATOR,
+    API_KEY_GET_TELEMETRY_SUBSCRIPTIONS, API_KEY_HEARTBEAT, API_KEY_INCREMENTAL_ALTER_CONFIGS,
+    API_KEY_INIT_PRODUCER_ID, API_KEY_JOIN_GROUP, API_KEY_LEAVE_GROUP, API_KEY_LIST_GROUPS,
+    API_KEY_LIST_OFFSETS, API_KEY_METADATA, API_KEY_OFFSET_COMMIT, API_KEY_OFFSET_DELETE,
+    API_KEY_OFFSET_FETCH, API_KEY_PRODUCE, API_KEY_SYNC_GROUP, ERROR_INVALID_REQUEST, ERROR_NONE,
+    ERROR_UNSUPPORTED_VERSION, advertised_min_version, handle_request, is_supported_version,
+    supported_api_ranges,
 };
 
 use codec::Decoder;
@@ -82,8 +83,8 @@ use wire::{
 };
 
 #[test]
-fn supported_ranges_table_has_twenty_five_entries() {
-    assert_eq!(supported_api_ranges().len(), 25);
+fn supported_ranges_table_matches_scope_size() {
+    assert_eq!(supported_api_ranges().len(), SCOPED_API_KEYS.len());
 }
 
 #[test]
@@ -124,8 +125,8 @@ fn is_supported_version_matches_scope_table() {
 /// `FindCoordinator`, `JoinGroup`, Heartbeat, `LeaveGroup`, `SyncGroup`, `DescribeGroups`,
 /// `ListGroups`, `ApiVersions`, `CreateTopics`, `DeleteTopics`, `InitProducerId`,
 /// `DescribeConfigs`, `AlterConfigs`, `DescribeLogDirs`, `CreatePartitions`, `DeleteGroups`,
-/// `IncrementalAlterConfigs`, `OffsetDelete`, `DescribeCluster`).
-/// `supported_ranges_table_has_twenty_five_entries` and `is_supported_version_matches_scope_table`
+/// `IncrementalAlterConfigs`, `OffsetDelete`, `DescribeCluster`, `GetTelemetrySubscriptions`).
+/// `supported_ranges_table_matches_scope_size` and `is_supported_version_matches_scope_table`
 /// pin that both tables cover the same keys.
 #[tokio::test]
 async fn apiversions_advertises_exact_supported_ranges_v1() {
@@ -545,6 +546,7 @@ fn request_body_for_scoped_api(api_key: i16, name: &str, version: i16) -> Bytes 
                 ..SyncGroupParams::default()
             },
         ),
+        API_KEY_GET_TELEMETRY_SUBSCRIPTIONS => Bytes::from_static(&[0; 17]),
         API_KEY_INIT_PRODUCER_ID => build_init_producer_id_request(version, None),
         API_KEY_DESCRIBE_GROUPS => build_describe_groups_request(version, &["scope-group"], false),
         API_KEY_LIST_GROUPS => build_list_groups_request(version, &[], &[]),

@@ -208,8 +208,8 @@ Key new minimums:
 
 | Key | API Name | Min (4.0) | Max (4.0) | Flexible From | Gateway Action |
 | :---: | ---------- | :---------: | :---------: | :-------------: | :--------------: |
-| 71 | **GetTelemetrySubscriptions** | 0 | 0 | v0 | 🟡 Optional Stub |
-| 72 | **PushTelemetry** | 0 | 0 | v0 | 🟡 Optional Stub |
+| 71 | **GetTelemetrySubscriptions** | 0 | 0 | v0 | Implemented (empty subscription) |
+| 72 | **PushTelemetry** | 0 | 0 | v0 | ❌ Unadvertised |
 | 76 | **ListClientMetricsResources** | 0 | 0 | v0 | 🟡 Optional Stub |
 
 ---
@@ -273,9 +273,9 @@ Key new minimums:
 | ---------- | :-----: | ------- |
 | 🔴 Bridge (data path) | 10 | Produce, Fetch, ListOffsets, Metadata, OffsetCommit, OffsetFetch, SaslHandshake, ApiVersions, SaslAuthenticate, ShareFetch |
 | 🟠 Required Stub (client state machine) | 10 | Consumer group (10-14), CreateTopics (19), InitProducerId (22), ConsumerGroupHeartbeat (68), ShareGroupHeartbeat (77), ShareAcknowledge (80) |
-| Implemented | 6 | DescribeGroups (15), ListGroups (16), DescribeLogDirs (35), DeleteGroups (42), OffsetDelete (47), DescribeCluster (60) |
-| 🟡 Optional Stub (admin/observability) | 35 | Can return `UNSUPPORTED_VERSION` or `NOT_CONTROLLER` safely |
-| ❌ Unadvertised | 5 | AddPartitionsToTxn (24), AddOffsetsToTxn (25), EndTxn (26), TxnOffsetCommit (28), and DeleteRecords (21). Absent from ApiVersions, so a conforming client never sends one |
+| Implemented | 7 | DescribeGroups (15), ListGroups (16), DescribeLogDirs (35), DeleteGroups (42), OffsetDelete (47), DescribeCluster (60), GetTelemetrySubscriptions (71) |
+| 🟡 Optional Stub (admin/observability) | 33 | Can return `UNSUPPORTED_VERSION` or `NOT_CONTROLLER` safely |
+| ❌ Unadvertised | 6 | AddPartitionsToTxn (24), AddOffsetsToTxn (25), EndTxn (26), TxnOffsetCommit (28), DeleteRecords (21) and PushTelemetry (72). Absent from ApiVersions, so a conforming client never sends one |
 | ❌ Reject (broker/KRaft internal) | 22 | Return `INVALID_REQUEST` with valid frame — never close the TCP connection |
 | **Total API Keys in this document** | **88** | Key IDs 0-88 with a gap at 73 |
 
@@ -301,7 +301,7 @@ Key new minimums:
 | OffsetCommit | v2-v9 | v9 | current |
 | OffsetFetch | v1-v9 | v9 | current |
 
-### Missing from `SUPPORTED_RANGES` (74 of the 88 API keys in this document)
+### Missing from `SUPPORTED_RANGES`
 
 Every key not in `SUPPORTED_RANGES` closes the connection - the same policy applied to every
 other unlisted key, not a special case for these. The gateway declines to define a response for a

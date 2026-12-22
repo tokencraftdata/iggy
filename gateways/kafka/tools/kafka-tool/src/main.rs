@@ -65,10 +65,11 @@ use kafka_protocol::messages::txn_offset_commit_request::{
 use kafka_protocol::messages::{
     AddOffsetsToTxnRequest, AlterConfigsRequest, ApiKey, ApiVersionsRequest, BrokerId,
     DeleteGroupsRequest, DescribeClusterRequest, DescribeGroupsRequest, DescribeLogDirsRequest,
-    EndTxnRequest, FindCoordinatorRequest, GroupId, HeartbeatRequest,
-    IncrementalAlterConfigsRequest, InitProducerIdRequest, LeaveGroupRequest, ListGroupsRequest,
-    MetadataRequest, OffsetDeleteRequest, OffsetFetchRequest, ProducerId, SaslAuthenticateRequest,
-    SaslHandshakeRequest, SyncGroupRequest, TopicName, TransactionalId, describe_log_dirs_request,
+    EndTxnRequest, FindCoordinatorRequest, GetTelemetrySubscriptionsRequest, GroupId,
+    HeartbeatRequest, IncrementalAlterConfigsRequest, InitProducerIdRequest, LeaveGroupRequest,
+    ListGroupsRequest, MetadataRequest, OffsetDeleteRequest, OffsetFetchRequest, ProducerId,
+    SaslAuthenticateRequest, SaslHandshakeRequest, SyncGroupRequest, TopicName, TransactionalId,
+    describe_log_dirs_request,
 };
 use kafka_protocol::protocol::{Encodable, StrBytes};
 use kafka_protocol::records::{
@@ -318,6 +319,9 @@ fn build_payload(api_key: i16, version: i16) -> Result<Bytes> {
         47 => put_offset_delete(&mut buf, version)?,
         35 => put_describe_log_dirs(&mut buf, version)?,
         60 => put_describe_cluster(&mut buf, version)?,
+        71 => GetTelemetrySubscriptionsRequest::default()
+            .encode(&mut buf, version)
+            .context("GetTelemetrySubscriptions")?,
         other => {
             warn!("api_key={other}: no explicit builder — empty payload (framing test)");
         }
@@ -1106,6 +1110,7 @@ async fn main() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use kafka_protocol::messages::GetTelemetrySubscriptionsResponse;
     use kafka_protocol::protocol::Decodable;
 
     use super::*;
@@ -1122,6 +1127,57 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn given_an_initial_telemetry_request_should_encode_a_zero_uuid_and_empty_tags() {
+        let payload = build_payload(71, 0).expect("GetTelemetrySubscriptions builds");
+        assert_eq!(payload.as_ref(), &[0; 17]);
+    }
+
+    fn telemetry_payload(response: &GetTelemetrySubscriptionsResponse) -> BytesMut {
+        let mut payload = BytesMut::new();
+        payload.put_i32(7); // correlation id
+        payload.put_u8(0); // flexible response header tags
+        response.encode(&mut payload, 0).expect("encode response");
+        payload
+    }
+
+    #[test]
+    fn given_a_telemetry_reply_should_read_the_error_after_the_throttle() {
+        let response = GetTelemetrySubscriptionsResponse::default().with_error_code(42);
+        let summary = response::analyze_response(71, 0, 7, &telemetry_payload(&response));
+        assert_eq!(summary.decode_note, None);
+        assert_eq!(summary.primary_error_code, 42);
+        assert!(summary.verify_failure_reason(71).is_some());
+    }
+
+    #[test]
+    fn given_a_telemetry_reply_should_verify_the_id_interval_and_complete_body() {
+        let missing_id =
+            GetTelemetrySubscriptionsResponse::default().with_push_interval_ms(300_000);
+        let valid = missing_id.clone().with_client_instance_id(
+            "01234567-89ab-4def-8092-a4b6c8daecfe"
+                .parse()
+                .expect("uuid"),
+        );
+        let payload = telemetry_payload(&valid);
+        let verify =
+            |bytes: &[u8]| response::analyze_response(71, 0, 7, bytes).verify_failure_reason(71);
+        assert_eq!(verify(&payload), None);
+        assert!(verify(&telemetry_payload(&missing_id)).is_some());
+        assert!(verify(&telemetry_payload(&valid.with_push_interval_ms(0))).is_some());
+        assert!(
+            verify(&payload[..7]).is_some(),
+            "two zero bytes cannot be a success"
+        );
+        assert!(
+            verify(&payload[..payload.len() - 1]).is_some(),
+            "missing tags"
+        );
+        let mut trailing = payload;
+        trailing.put_u8(0);
+        assert!(verify(&trailing).is_some(), "unexpected extra byte");
     }
 
     #[test]

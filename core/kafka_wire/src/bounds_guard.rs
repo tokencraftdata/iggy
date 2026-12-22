@@ -48,11 +48,11 @@ use crate::api::{
     API_KEY_ALTER_CONFIGS, API_KEY_API_VERSIONS, API_KEY_CREATE_PARTITIONS, API_KEY_CREATE_TOPICS,
     API_KEY_DELETE_GROUPS, API_KEY_DELETE_TOPICS, API_KEY_DESCRIBE_ACLS, API_KEY_DESCRIBE_CLUSTER,
     API_KEY_DESCRIBE_CONFIGS, API_KEY_DESCRIBE_GROUPS, API_KEY_DESCRIBE_LOG_DIRS, API_KEY_FETCH,
-    API_KEY_FIND_COORDINATOR, API_KEY_HEARTBEAT, API_KEY_INCREMENTAL_ALTER_CONFIGS,
-    API_KEY_INIT_PRODUCER_ID, API_KEY_JOIN_GROUP, API_KEY_LEAVE_GROUP, API_KEY_LIST_GROUPS,
-    API_KEY_LIST_OFFSETS, API_KEY_METADATA, API_KEY_OFFSET_COMMIT, API_KEY_OFFSET_DELETE,
-    API_KEY_OFFSET_FETCH, API_KEY_PRODUCE, API_KEY_SASL_AUTHENTICATE, API_KEY_SASL_HANDSHAKE,
-    API_KEY_SYNC_GROUP, ApiVersionRange,
+    API_KEY_FIND_COORDINATOR, API_KEY_GET_TELEMETRY_SUBSCRIPTIONS, API_KEY_HEARTBEAT,
+    API_KEY_INCREMENTAL_ALTER_CONFIGS, API_KEY_INIT_PRODUCER_ID, API_KEY_JOIN_GROUP,
+    API_KEY_LEAVE_GROUP, API_KEY_LIST_GROUPS, API_KEY_LIST_OFFSETS, API_KEY_METADATA,
+    API_KEY_OFFSET_COMMIT, API_KEY_OFFSET_DELETE, API_KEY_OFFSET_FETCH, API_KEY_PRODUCE,
+    API_KEY_SASL_AUTHENTICATE, API_KEY_SASL_HANDSHAKE, API_KEY_SYNC_GROUP, ApiVersionRange,
 };
 use crate::error::{KafkaWireError, Result};
 
@@ -123,6 +123,7 @@ pub const GUARDED_RANGES: &[ApiVersionRange] = &[
     range(API_KEY_INCREMENTAL_ALTER_CONFIGS, 0, 1),
     range(API_KEY_OFFSET_DELETE, 0, 0),
     range(API_KEY_DESCRIBE_CLUSTER, 0, 2),
+    range(API_KEY_GET_TELEMETRY_SUBSCRIPTIONS, 0, 0),
 ];
 
 /// The entry of [`GUARDED_RANGES`] for `api_key`, if the guard walks that API at all.
@@ -1723,6 +1724,18 @@ pub fn validate_describe_cluster_shape(version: i16, body: &Bytes) -> Result<()>
     }
     c.tagged_fields()?;
     Ok(())
+}
+
+/// Checks the client instance UUID and the tagged fields of `GetTelemetrySubscriptions` v0.
+///
+/// # Errors
+///
+/// Returns an error for an unsupported version, an incomplete UUID or malformed tagged fields.
+pub fn validate_get_telemetry_subscriptions_shape(version: i16, body: &Bytes) -> Result<()> {
+    guard_version(API_KEY_GET_TELEMETRY_SUBSCRIPTIONS, version)?;
+    let mut cursor = ShapeCursor::new(body.clone(), usize::MAX);
+    cursor.skip(16)?; // client_instance_id
+    cursor.tagged_fields()
 }
 
 /// Mirrors the field order `DescribeLogDirsRequest::decode` walks. v5 has the v4 layout.

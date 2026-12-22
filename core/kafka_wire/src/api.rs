@@ -76,6 +76,8 @@ pub const API_KEY_INCREMENTAL_ALTER_CONFIGS: i16 = 44;
 pub const API_KEY_OFFSET_DELETE: i16 = 47;
 /// `DescribeCluster`: reports the cluster id, the controller and the brokers.
 pub const API_KEY_DESCRIBE_CLUSTER: i16 = 60;
+/// `GetTelemetrySubscriptions`: assigns a client instance id and lists the requested metrics.
+pub const API_KEY_GET_TELEMETRY_SUBSCRIPTIONS: i16 = 71;
 
 /// Generic catch-all. Not sent by any stub response today; the `bridge` module's error mapping
 /// uses it for an `IggyError` with no closer Kafka analogue.

@@ -15,11 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Kafka 4.4 `AdminClient` describe/alter against the gateway, on the host JDK.
+//! Kafka 4.4 topic configuration and producer telemetry tests on the host JDK.
 //!
-//! The docker `--network host` suite cannot reach a loopback gateway from macOS.
-//! This test publishes nothing into a container: it binds `127.0.0.1` and runs
-//! `java` on the host. Jars come from Maven Central when they are not cached.
+//! These tests run Java on the host so they can reach a gateway on `127.0.0.1`
+//! even on macOS. Jars come from Maven Central when they are not cached.
 #![expect(
     clippy::expect_used,
     clippy::let_underscore_must_use,
@@ -45,9 +44,14 @@ use iggy_gateway_kafka::listener::{ListenerConfig, SecurityProtocol};
 use iggy_gateway_kafka::server::{BoundListener, bind_listener};
 use iggy_gateway_kafka::{GatewayConfig, KafkaGateway};
 
+#[path = "common/gateway_process.rs"]
+mod gateway_process;
+#[path = "common/http.rs"]
+mod http;
 #[path = "common/iggy_server.rs"]
 mod iggy_server;
 
+use gateway_process::TestGateway;
 use iggy_server::TestServer;
 
 const TOPIC: &str = "orders";
@@ -67,12 +71,12 @@ fn skip(reason: &str) -> bool {
         std::env::var("JAVA_E2E_REQUIRED").as_deref() != Ok("1"),
         "JAVA_E2E_REQUIRED=1 but the suite cannot run: {reason}"
     );
-    eprintln!("skipping Java admin-client end-to-end test: {reason}");
+    eprintln!("skipping host Java client test: {reason}");
     true
 }
 
-fn java_missing() -> bool {
-    let available = Command::new("java")
+fn tool_missing(tool: &str) -> bool {
+    let available = Command::new(tool)
         .arg("-version")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -81,7 +85,7 @@ fn java_missing() -> bool {
     if available {
         false
     } else {
-        skip("java is unavailable")
+        skip(&format!("{tool} is unavailable"))
     }
 }
 
@@ -177,7 +181,10 @@ fn ensure_jars(dir: &Path) -> Result<(), String> {
         if path.exists() {
             continue;
         }
-        let output = match try_output_bounded(
+        // Concurrent probes share the cache. Publish each jar only after the download completes.
+        let download = tempfile::NamedTempFile::new_in(dir)
+            .map_err(|error| format!("create temporary file for {name}: {error}"))?;
+        let output = try_output_bounded(
             Command::new("curl")
                 .args([
                     "--fail",
@@ -188,24 +195,20 @@ fn ensure_jars(dir: &Path) -> Result<(), String> {
                     "60",
                     "-o",
                 ])
-                .arg(&path)
+                .arg(download.path())
                 .arg(url),
             name,
-        ) {
-            Ok(output) => output,
-            Err(error) => {
-                let _ = std::fs::remove_file(&path);
-                return Err(error);
-            }
-        };
+        )?;
         if !output.status.success() {
-            let _ = std::fs::remove_file(&path);
             return Err(format!(
                 "download {url} failed: {}{}",
                 output.status,
                 String::from_utf8_lossy(&output.stderr)
             ));
         }
+        download
+            .persist(&path)
+            .map_err(|error| format!("cache {name}: {error}"))?;
     }
     Ok(())
 }
@@ -241,20 +244,19 @@ async fn spawn_gateway(server: &TestServer) -> SocketAddr {
     addr
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn kafka_4_admin_client_describes_and_alters_topic_configs() {
-    if java_missing() {
-        return;
+fn compile_probe(class: &str) -> Option<tempfile::TempDir> {
+    if tool_missing("java") || tool_missing("javac") {
+        return None;
     }
 
     let jars = jar_dir();
     if let Err(reason) = ensure_jars(&jars)
         && skip(&reason)
     {
-        return;
+        return None;
     }
     let classes = tempfile::tempdir().expect("class dir");
-    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/java/ConfigsProbe.java");
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("tests/java/{class}.java"));
     let javac = output_bounded(
         Command::new("javac")
             .arg("--release")
@@ -272,18 +274,18 @@ async fn kafka_4_admin_client_describes_and_alters_topic_configs() {
         String::from_utf8_lossy(&javac.stderr)
     );
 
-    let data_dir = tempfile::tempdir().expect("tempdir");
-    let server = TestServer::spawn(data_dir.path()).await;
-    let addr = spawn_gateway(&server).await;
+    Some(classes)
+}
 
+fn run_probe(class: &str, classes: &tempfile::TempDir, addr: &str, args: &[&str]) -> String {
     let output = output_bounded(
         Command::new("java")
-            .arg("-cp")
-            .arg(classpath(&jars, classes.path()))
-            .arg("ConfigsProbe")
-            .arg(addr.to_string())
-            .arg(TOPIC),
-        "java ConfigsProbe",
+            .args(["-Djava.net.preferIPv4Stack=true", "-cp"])
+            .arg(classpath(&jar_dir(), classes.path()))
+            .arg(class)
+            .arg(addr)
+            .args(args),
+        class,
     );
     let text = format!(
         "{}{}",
@@ -293,9 +295,61 @@ async fn kafka_4_admin_client_describes_and_alters_topic_configs() {
     println!("{text}");
     assert!(
         output.status.success(),
-        "ConfigsProbe failed ({:?})\n{text}",
+        "{class} failed ({:?})\n{text}",
         output.status.code()
     );
+    text
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_two_java_producers_when_reading_cached_ids_should_subscribe_once_each() {
+    const CLASS: &str = "ClientInstanceIdProbe";
+    let Some(classes) = compile_probe(CLASS) else {
+        assert!(
+            std::env::var("KAFKA_E2E_REQUIRED").as_deref() != Ok("1"),
+            "KAFKA_E2E_REQUIRED=1 but the Java producer probe could not run"
+        );
+        return;
+    };
+    let data_dir = tempfile::tempdir().expect("server data");
+    let server = TestServer::spawn(data_dir.path()).await;
+    let mut gateway = TestGateway::start_with_http(&server.test_config());
+    gateway.wait_ready().await;
+
+    let output = run_probe(CLASS, &classes, &gateway.address, &[]);
+    assert_eq!(
+        output
+            .lines()
+            .filter(|line| line.starts_with("clientInstanceId="))
+            .count(),
+        2,
+        "{output}"
+    );
+
+    // The probe reads each producer's ID twice. The zero-timeout reads must be local.
+    let http_address = gateway.http_address.as_deref().expect("metrics enabled");
+    let requests =
+        "iggy_kafka_gateway_requests_total{api=\"GetTelemetrySubscriptions\",version=\"0\"}";
+    let _ = http::wait_for(
+        http_address,
+        "/metrics",
+        Duration::from_secs(5),
+        |status, metrics| status == 200 && http::sample(metrics, requests) == Some(2.0),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn kafka_4_admin_client_describes_and_alters_topic_configs() {
+    const CLASS: &str = "ConfigsProbe";
+    let Some(classes) = compile_probe(CLASS) else {
+        return;
+    };
+    let data_dir = tempfile::tempdir().expect("tempdir");
+    let server = TestServer::spawn(data_dir.path()).await;
+    let addr = spawn_gateway(&server).await;
+
+    let text = run_probe(CLASS, &classes, &addr.to_string(), &[TOPIC]);
     assert!(text.contains("CONFIGS_PROBE_OK"), "{text}");
     assert!(
         text.contains("describe_batch_50_elapsed_ms="),

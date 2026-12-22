@@ -38,6 +38,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use bytes::{BufMut, Bytes, BytesMut};
+use kafka_protocol::messages::GetTelemetrySubscriptionsResponse;
+use kafka_protocol::protocol::Decodable;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::SemaphorePermit;
@@ -64,10 +66,12 @@ const API_KEY_METADATA: i16 = 3;
 const API_KEY_SASL_HANDSHAKE: i16 = 17;
 const API_KEY_API_VERSIONS: i16 = 18;
 const API_KEY_SASL_AUTHENTICATE: i16 = 36;
+const API_KEY_GET_TELEMETRY_SUBSCRIPTIONS: i16 = 71;
 
 const ERROR_NONE: i16 = 0;
 const ERROR_UNSUPPORTED_SASL_MECHANISM: i16 = 33;
 const ERROR_ILLEGAL_SASL_STATE: i16 = 34;
+const ERROR_INVALID_REQUEST: i16 = 42;
 const ERROR_SASL_AUTHENTICATION_FAILED: i16 = 58;
 const ERROR_UNKNOWN_SERVER_ERROR: i16 = -1;
 
@@ -310,6 +314,20 @@ async fn handshake_ok(stream: &mut TcpStream) {
     assert_eq!(error_code(&body), ERROR_NONE, "PLAIN must be accepted");
 }
 
+async fn authenticate_alice(stream: &mut TcpStream) {
+    handshake_ok(stream).await;
+    let token = plain_token("alice", "s3cret");
+    let body = send(
+        stream,
+        API_KEY_SASL_AUTHENTICATE,
+        AUTHENTICATE_VERSION,
+        2,
+        &authenticate_body(&token),
+    )
+    .await;
+    assert_eq!(error_code(&body), ERROR_NONE, "valid credentials accepted");
+}
+
 #[tokio::test]
 async fn given_valid_credentials_when_authenticating_should_serve_normal_requests() {
     let addr = spawn_sasl_gateway().await;
@@ -325,18 +343,7 @@ async fn given_valid_credentials_when_authenticating_should_serve_normal_request
         "SaslAuthenticate must be advertised while SASL is enabled"
     );
 
-    handshake_ok(&mut stream).await;
-
-    let token = plain_token("alice", "s3cret");
-    let body = send(
-        &mut stream,
-        API_KEY_SASL_AUTHENTICATE,
-        AUTHENTICATE_VERSION,
-        2,
-        &authenticate_body(&token),
-    )
-    .await;
-    assert_eq!(error_code(&body), ERROR_NONE, "valid credentials accepted");
+    authenticate_alice(&mut stream).await;
 
     // The connection now serves ordinary traffic, and survives it.
     let metadata = send(&mut stream, API_KEY_METADATA, 0, 3, &[0, 0, 0, 0]).await;
@@ -1051,6 +1058,56 @@ async fn given_an_unauthenticated_fetch_should_get_a_parseable_body_before_the_c
         );
         assert_closed(&mut stream).await;
     }
+}
+
+#[tokio::test]
+async fn given_telemetry_before_authentication_should_refuse_without_assigning_an_id_and_close() {
+    let addr = spawn_sasl_gateway().await;
+    let mut stream = TcpStream::connect(addr).await.expect("connect");
+    let refused = telemetry(&mut stream, 1, &[0; 17]).await;
+    assert_eq!(refused.error_code, ERROR_ILLEGAL_SASL_STATE);
+    assert!(refused.client_instance_id.is_nil());
+    assert_closed(&mut stream).await;
+}
+
+async fn telemetry(
+    stream: &mut TcpStream,
+    correlation_id: i32,
+    request: &[u8],
+) -> GetTelemetrySubscriptionsResponse {
+    let mut body = send(
+        stream,
+        API_KEY_GET_TELEMETRY_SUBSCRIPTIONS,
+        0,
+        correlation_id,
+        request,
+    )
+    .await;
+    let response = GetTelemetrySubscriptionsResponse::decode(&mut body, 0)
+        .expect("decodable GetTelemetrySubscriptions v0 reply");
+    assert!(body.is_empty(), "unexpected bytes after the response");
+    response
+}
+
+#[tokio::test]
+async fn given_authenticated_telemetry_should_recover_from_a_bad_request_and_renew_on_reconnect() {
+    let addr = spawn_sasl_gateway().await;
+    let mut stream = TcpStream::connect(addr).await.expect("connect");
+    authenticate_alice(&mut stream).await;
+
+    let invalid = telemetry(&mut stream, 3, &[0; 16]).await;
+    assert_eq!(invalid.error_code, ERROR_INVALID_REQUEST);
+    assert!(invalid.client_instance_id.is_nil());
+    let first = telemetry(&mut stream, 4, &[0; 17]).await;
+    assert_eq!(first.error_code, ERROR_NONE);
+    assert!(!first.client_instance_id.is_nil());
+    drop(stream);
+
+    let mut reconnected = TcpStream::connect(addr).await.expect("reconnect");
+    authenticate_alice(&mut reconnected).await;
+    let mut renewal = [0_u8; 17];
+    renewal[..16].copy_from_slice(first.client_instance_id.as_bytes());
+    assert_eq!(telemetry(&mut reconnected, 5, &renewal).await, first);
 }
 
 #[tokio::test]

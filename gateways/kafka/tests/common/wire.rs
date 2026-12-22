@@ -48,8 +48,8 @@ pub fn decode<M: Decodable>(body: Bytes, version: i16) -> M {
     M::decode(&mut buf, version).expect("decode response")
 }
 
-/// Admin keys explicitly out of scope in SCOPE.md.
-pub const OUT_OF_SCOPE_API_KEYS: &[(i16, &str)] = &[(21, "DeleteRecords")];
+/// Keys the gateway leaves out of its advertisement.
+pub const OUT_OF_SCOPE_API_KEYS: &[(i16, &str)] = &[(21, "DeleteRecords"), (72, "PushTelemetry")];
 
 /// Append Metadata request fields that follow the topics array for `version`.
 fn write_metadata_request_trailer(enc: &mut Encoder, version: i16) {

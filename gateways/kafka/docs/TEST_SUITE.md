@@ -36,12 +36,13 @@ in the same target directory; neither harness invokes `cargo build` itself). Ski
 fails with a clear "binary not found" message naming the build command to run, not a hang or a
 silent skip.
 
-### `iggy-gateway-kafka` binary (required for `phase1_e2e_tests`, `cluster_id_real_bridge_tests` and `readiness_real_server_tests`)
+### `iggy-gateway-kafka` binary
 
-`phase1_e2e_tests`, `cluster_id_real_bridge_tests` and `readiness_real_server_tests` spawn the compiled gateway itself, bridged
-to a spawned `iggy-server`, so `iggy-server` still needs the manual build step above. `iggy-gateway-kafka` does not: it is this
-package's own `[[bin]]`, so `CARGO_BIN_EXE_iggy-gateway-kafka` resolves at compile time and Cargo
-builds it automatically as part of `cargo test -p iggy-gateway-kafka`.
+`phase1_e2e_tests`, `cluster_id_real_bridge_tests`, `telemetry_real_bridge_tests`,
+`readiness_real_server_tests` and the producer probe in `configs_java_client_tests` spawn
+the compiled gateway and connect it to a local `iggy-server`. Build `iggy-server` first
+as described above. Cargo builds `iggy-gateway-kafka` automatically as part of
+`cargo test -p iggy-gateway-kafka`.
 
 ```bash
 cargo build --package server --bin iggy-server
@@ -109,9 +110,28 @@ is test-only primitive encode/decode scaffolding for hand-building legacy/advers
 
 ---
 
+## Host Java integration tests
+
+The [telemetry suite](../tests/telemetry_real_bridge_tests.rs) runs the compiled gateway
+against a local Iggy server. It checks concurrent clients across a gateway restart.
+The Java probe checks that two producers get distinct IDs and that reading each cached
+ID with a zero timeout sends no extra subscription request.
+
+Both [Java probes](../tests/configs_java_client_tests.rs) use a
+host JDK 17 or newer. They share a cache of Kafka 4.4.0 jars under
+`target/kafka-4.4-admin-jars`. The first run needs `curl` and access to Maven Central.
+Set `JAVA_E2E_REQUIRED=1` to fail if a Java probe would skip.
+`KAFKA_E2E_REQUIRED=1` also makes the producer probe mandatory.
+
+```bash
+cargo build --bin iggy-server
+JAVA_E2E_REQUIRED=1 cargo test -p iggy-gateway-kafka \
+  --test configs_java_client_tests --test telemetry_real_bridge_tests
+```
+
 ## Real-client end-to-end suite
 
-`kafka_client_e2e_tests.rs` needs three things the rest of the suite does not: Docker, an
+`kafka_client_e2e_tests.rs` needs Docker, an
 already-built `iggy-server` in the same target directory, and a host JDK 17+ (`javac`) for the
 consumer `offsetsForTimes` probe. Missing any of them makes it skip with a printed reason rather
 than fail, which is what lets `cargo test -p iggy-gateway-kafka` stay usable without them.

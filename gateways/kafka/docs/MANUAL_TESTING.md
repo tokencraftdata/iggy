@@ -38,14 +38,7 @@ kafka listener bound on 127.0.0.1:9093
 
 ```bash
 # Terminal 2
-# Keys 0/1/2/19/22 match ci-wire-fixtures.sh's FIXTURE_API_KEYS: the only keys any test
-# actually loads a .bin fixture for. Omit key 22 and the six InitProducerId cases skip
-# silently, which reads as a pass. Metadata (3) and ApiVersions (18) requests are built
-# synthetically in-test instead, so fixtures for those keys are generated but unused -
-# `generate` still accepts them if you want them for manual `send`/`verify` below.
-cargo run -p kafka-message-gen -- generate \
-  --output gateways/kafka/tools/kafka-tool/kafka_messages \
-  --api-key 0 --api-key 1 --api-key 2 --api-key 19 --api-key 22
+./gateways/kafka/scripts/ci-wire-fixtures.sh generate
 ```
 
 ---
@@ -55,15 +48,34 @@ cargo run -p kafka-message-gen -- generate \
 Run before manual testing to catch regressions:
 
 ```bash
-cargo test -p iggy-gateway-kafka
+KAFKA_FIXTURES_REQUIRED=1 cargo test -p iggy-gateway-kafka
 ```
 
-All tests must pass. If the fixture-backed suites (`api_handler_tests`, `server_e2e_tests`,
-`version_firewall_tests`) skip instead of running, regenerate fixtures (step above).
+If a fixture is missing, regenerate the fixtures before rerunning the suite.
 
 ---
 
 ## 3. Manual test cases
+
+### Java producer client instance ID
+
+With JDK 17 or later, run the probe against the listener from step 1. The
+[host Java tests](TEST_SUITE.md#host-java-integration-tests) cache the Kafka 4.4.0
+client jars under `target/kafka-4.4-admin-jars`.
+You can also use the `libs/*` classpath from a Kafka installation.
+
+```bash
+java -Djava.net.preferIPv4Stack=true -cp 'target/kafka-4.4-admin-jars/*' \
+  gateways/kafka/tests/java/ClientInstanceIdProbe.java 127.0.0.1:9093
+```
+
+The probe creates two producers and prints each ID and lookup time. It fails if the IDs
+are zero or identical, either lookup takes five seconds, or a second call on the same
+producer with a zero timeout fails to return the cached ID.
+
+For the Java admin client, set `enable.metrics.push=true`. For a classic Java consumer,
+call `poll()` to drive network I/O. Calling `clientInstanceId()` before the first poll
+can time out without sending a subscription request.
 
 ### Category S — SASL/PLAIN
 
@@ -433,13 +445,14 @@ request itself. To check v5 with a real client, run `kafka-broker-api-versions.s
 | 35 | DescribeLogDirs | 1 | 5 | 0, 1, 5, 6 |
 | 37 | CreatePartitions | 0 | 3 | −1, 0, 3, 4 |
 | 44 | IncrementalAlterConfigs | 0 | 1 | −1, 0, 1, 2 |
+| 71 | GetTelemetrySubscriptions | 0 | 0 | −1, 0, 1 |
 
 | ID | Test | Expected for in-range | Expected for out-of-range |
 | ---- | ------ | ---------------------- | --------------------------- |
-| B1 | ApiVersions negotiation | `error_code=0`; body lists 25 API keys with correct min/max (SASL off) | KIP-511 exception: still answers, `error_code=35` (UNSUPPORTED_VERSION), v0 response header regardless of the request's own encoding |
+| B1 | ApiVersions negotiation | `error_code=0`; body lists 26 API keys with correct min/max (SASL off) | KIP-511 exception: still answers, `error_code=35` (UNSUPPORTED_VERSION), v0 response header regardless of the request's own encoding |
 | B2 | Metadata out-of-range | N/A | **Connection closes**, no response sent - Metadata has no top-level error field to carry a version-correct error in |
 | B3 | Produce/Fetch/ListOffsets/CreateTopics/DeleteTopics/CreatePartitions/InitProducerId/OffsetCommit/OffsetFetch out-of-range | N/A | **Connection closes** for both above-max and below-min - `kafka_protocol`'s schema floor for each of these nine messages equals `SUPPORTED_RANGES`' own min, so there is no encodable error response below min either (see `SCOPE.md`'s Governance model) |
-| B4 | ApiVersions lists only scoped keys | Decode response | Contains keys 0,1,2,3,8,9,10,11,12,13,14,15,16,18,19,20,22,32,33,35,37,42,44,47,60 only, and no transaction keys (24, 25, 26, 28) |
+| B4 | ApiVersions lists only scoped keys | Decode response | Contains keys 0,1,2,3,8,9,10,11,12,13,14,15,16,18,19,20,22,32,33,35,37,42,44,47,60,71 only, and no transaction keys (24, 25, 26, 28) |
 
 An out-of-range version only ever produces `error_code=35` on ApiVersions (B1); every other API
 key's out-of-range case closes the connection - see B2/B3. InitProducerId and Produce also send

@@ -53,7 +53,7 @@ use iggy_gateway_kafka::auth::{AuthError, AuthenticatedPrincipal, SaslAuthentica
 use iggy_gateway_kafka::listener::SecurityProtocol;
 use iggy_gateway_kafka::observability::{HttpEndpoint, Observability};
 use iggy_gateway_kafka::protocol::api::{
-    API_KEY_METADATA, API_KEY_PRODUCE, API_KEY_SASL_HANDSHAKE,
+    API_KEY_GET_TELEMETRY_SUBSCRIPTIONS, API_KEY_METADATA, API_KEY_PRODUCE, API_KEY_SASL_HANDSHAKE,
 };
 use iggy_gateway_kafka::protocol::sasl::PlainCredentials;
 use iggy_gateway_kafka::{GatewayConfig, KafkaGateway};
@@ -357,6 +357,38 @@ async fn given_a_refused_request_when_the_client_keeps_the_connection_should_rec
     .expect("a sum");
     assert!(took < 1.0, "recorded {took} s:\n{metrics}");
     drop(client);
+}
+
+#[tokio::test]
+async fn given_two_telemetry_requests_should_count_only_the_malformed_one_as_an_error() {
+    let gateway = observed(config()).await;
+    let mut client = TcpStream::connect(&gateway.kafka).await.expect("connect");
+    // Send a truncated request and a valid request on the same connection.
+    for (correlation, body) in [(1, &[0; 16][..]), (2, &[0; 17][..])] {
+        let frame = build_request_frame(
+            API_KEY_GET_TELEMETRY_SUBSCRIPTIONS,
+            0,
+            correlation,
+            None,
+            body,
+        );
+        client
+            .write_all(&frame)
+            .await
+            .expect("send telemetry request");
+        read_response_frame(&mut client, 64 * 1024).await;
+    }
+
+    let requests =
+        "iggy_kafka_gateway_requests_total{api=\"GetTelemetrySubscriptions\",version=\"0\"}";
+    let errors = "iggy_kafka_gateway_response_errors_total{api=\"GetTelemetrySubscriptions\",\
+                  code=\"42\",error=\"INVALID_REQUEST\"}";
+    let (_, metrics, _) = wait_for(&gateway.http, "/metrics", WAIT, |_, metrics| {
+        sample(metrics, requests) == Some(2.0) && sample(metrics, errors) == Some(1.0)
+    })
+    .await;
+    assert_eq!(sample(&metrics, requests), Some(2.0), "{metrics}");
+    assert_eq!(sample(&metrics, errors), Some(1.0), "{metrics}");
 }
 
 /// A Produce body that does not decode is the client's fault, not a failed write to Iggy.

@@ -55,6 +55,7 @@ pub const SCOPED_API_KEYS: &[(i16, &str, i16, i16)] = &[
     (44, "IncrementalAlterConfigs", 0, 1),
     (47, "OffsetDelete", 0, 0),
     (60, "DescribeCluster", 0, 2),
+    (71, "GetTelemetrySubscriptions", 0, 0),
 ];
 
 pub fn default_broker() -> BrokerAdvertise {

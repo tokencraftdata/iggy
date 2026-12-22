@@ -53,9 +53,10 @@ use crate::protocol::handlers::topic_config::DEFAULT_MAX_TOPICS_PER_ADMIN_REQUES
 use crate::protocol::handlers::{
     alter_configs, api_versions, create_partitions, create_topics, decode_guarded, delete_groups,
     delete_topics, describe_cluster, describe_configs, describe_groups, describe_log_dirs,
-    dispatch, fetch, find_coordinator, heartbeat, incremental_alter_configs, init_producer_id,
-    join_group, leave_group, list_groups, list_offsets, metadata, offset_commit, offset_delete,
-    offset_fetch, produce, respond_or_close, sync_group,
+    dispatch, fetch, find_coordinator, get_telemetry_subscriptions, heartbeat,
+    incremental_alter_configs, init_producer_id, join_group, leave_group, list_groups,
+    list_offsets, metadata, offset_commit, offset_delete, offset_fetch, produce, respond_or_close,
+    sync_group,
 };
 use crate::protocol::probe_board::ProbeBoard;
 use crate::protocol::sasl::{
@@ -301,6 +302,7 @@ static SUPPORTED_RANGES: &[ApiVersionRange] = &[
     offset_delete::RANGE,
     describe_cluster::RANGE,
     describe_log_dirs::RANGE,
+    get_telemetry_subscriptions::RANGE,
 ];
 
 /// The API keys and versions that this gateway serves, which `ApiVersions` advertises. Requests
@@ -1005,6 +1007,9 @@ pub fn encode_error_for_key(
         }
         API_KEY_DESCRIBE_LOG_DIRS => {
             describe_log_dirs::encode_error_response(api_version, error_code)
+        }
+        API_KEY_GET_TELEMETRY_SUBSCRIPTIONS => {
+            get_telemetry_subscriptions::encode_error_response(api_version, error_code)
         }
 
         // Carries the listener's live advertisement, not a hardcoded `NONE`: answering an
