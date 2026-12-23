@@ -33,9 +33,14 @@ use std::net::SocketAddr;
 use kafka_protocol::messages::{
     GetTelemetrySubscriptionsRequest, GetTelemetrySubscriptionsResponse,
 };
+use tokio::io::AsyncWriteExt;
+use tokio::net::TcpStream;
 use uuid::Uuid;
 
-use iggy_gateway_kafka::protocol::api::{API_KEY_GET_TELEMETRY_SUBSCRIPTIONS, ERROR_NONE};
+use iggy_gateway_kafka::protocol::api::{
+    API_KEY_GET_TELEMETRY_SUBSCRIPTIONS, ERROR_INVALID_REQUEST, ERROR_NONE,
+};
+use iggy_kafka_wire::codec::decode_exhaustive;
 
 #[path = "common/codec.rs"]
 mod codec;
@@ -50,6 +55,64 @@ mod wire;
 
 use gateway_process::TestGateway;
 use iggy_server::TestServer;
+
+#[tokio::test]
+async fn given_one_connection_when_pipelining_telemetry_should_isolate_each_request() {
+    let data_dir = tempfile::tempdir().expect("server data");
+    let server = TestServer::spawn(data_dir.path()).await;
+    let gateway = TestGateway::spawn(&server).await;
+    let mut stream = TcpStream::connect(&gateway.address).await.expect("connect");
+
+    // Keep the Kafka client name fixed. Only the UUID in each request determines the ID.
+    let frame = |correlation_id, body: &[u8]| {
+        tcp::build_request_frame(
+            API_KEY_GET_TELEMETRY_SUBSCRIPTIONS,
+            0,
+            correlation_id,
+            Some("shared-client"),
+            body,
+        )
+    };
+    let initial = wire::encode(&GetTelemetrySubscriptionsRequest::default(), 0);
+    let existing = Uuid::from_u128(1 << 127);
+    let renewal = GetTelemetrySubscriptionsRequest::default().with_client_instance_id(existing);
+    let pipeline = tcp::concat_frames(&[
+        frame(41, &initial),
+        frame(12, existing.as_bytes()), // missing tag count
+        frame(73, &wire::encode(&renewal, 0)),
+        frame(24, &initial),
+    ]);
+    stream.write_all(&pipeline).await.expect("write pipeline");
+
+    let first = read_subscription(&mut stream, 41).await;
+    assert_eq!(first.error_code, ERROR_NONE);
+    assert!(!first.client_instance_id.is_nil());
+    assert_ne!(first.client_instance_id, existing);
+    let invalid = read_subscription(&mut stream, 12).await;
+    assert_eq!(
+        invalid,
+        GetTelemetrySubscriptionsResponse::default().with_error_code(ERROR_INVALID_REQUEST)
+    );
+    let renewed = read_subscription(&mut stream, 73).await;
+    assert_eq!(renewed.error_code, ERROR_NONE);
+    assert_eq!(renewed.client_instance_id, existing);
+    let last = read_subscription(&mut stream, 24).await;
+    assert_eq!(last.error_code, ERROR_NONE);
+    assert!(!last.client_instance_id.is_nil());
+    assert_ne!(last.client_instance_id, first.client_instance_id);
+    assert_ne!(last.client_instance_id, existing);
+}
+
+async fn read_subscription(
+    stream: &mut TcpStream,
+    expected: i32,
+) -> GetTelemetrySubscriptionsResponse {
+    let payload = tcp::read_response_frame(stream, 8 * 1024 * 1024).await;
+    let (correlation_id, body) =
+        tcp::parse_response_payload(API_KEY_GET_TELEMETRY_SUBSCRIPTIONS, 0, payload);
+    assert_eq!(correlation_id, expected);
+    decode_exhaustive(0, body).expect("complete subscription response")
+}
 
 #[tokio::test]
 async fn given_concurrent_clients_when_the_gateway_restarts_should_renew_their_own_ids() {
@@ -94,7 +157,8 @@ async fn subscribe(
     )
     .await;
     assert_eq!(echoed, correlation_id);
-    let response: GetTelemetrySubscriptionsResponse = wire::decode(body, 0);
+    let response: GetTelemetrySubscriptionsResponse =
+        decode_exhaustive(0, body).expect("complete subscription response");
     assert_eq!(response.error_code, ERROR_NONE);
     assert!(!response.client_instance_id.is_nil());
     response
