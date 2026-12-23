@@ -1851,8 +1851,9 @@ fn walk_offset_fetch_topics(
 mod tests {
     use bytes::BytesMut;
     use kafka_protocol::messages::{
-        DeleteGroupsRequest, DescribeGroupsRequest, LeaveGroupRequest, ListGroupsRequest,
-        OffsetCommitRequest, OffsetDeleteRequest, OffsetFetchRequest,
+        DeleteGroupsRequest, DescribeGroupsRequest, GetTelemetrySubscriptionsRequest,
+        LeaveGroupRequest, ListGroupsRequest, OffsetCommitRequest, OffsetDeleteRequest,
+        OffsetFetchRequest,
     };
 
     use super::*;
@@ -1862,6 +1863,23 @@ mod tests {
     use kafka_protocol::protocol::{Encodable, StrBytes};
 
     const TEST_MAX_FRAME_SIZE: usize = 8 * 1024 * 1024;
+
+    #[test]
+    fn given_telemetry_tags_when_count_exceeds_the_limit_should_reject_a_complete_request() {
+        // Supply every tag so truncation cannot hide a missing collection limit.
+        let limit = i32::try_from(MAX_COLLECTION_LEN).expect("tag count fits i32");
+        let tags = (0..limit).map(|tag| (tag, Bytes::new())).collect();
+        let request = GetTelemetrySubscriptionsRequest::default().with_unknown_tagged_fields(tags);
+        let mut body = BytesMut::new();
+        request.encode(&mut body, 0).expect("encode at the limit");
+        assert!(validate_get_telemetry_subscriptions_shape(0, &body.split().freeze()).is_ok());
+
+        let excessive = request.with_unknown_tagged_field(limit, Bytes::new());
+        excessive
+            .encode(&mut body, 0)
+            .expect("encode one extra tag");
+        assert!(validate_get_telemetry_subscriptions_shape(0, &body.freeze()).is_err());
+    }
 
     #[test]
     fn describe_acls_v1_with_all_strings_present_accepted() {
